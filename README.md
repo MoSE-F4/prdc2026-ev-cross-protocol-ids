@@ -6,7 +6,7 @@ Code and data for the paper:
 > "Cross-Protocol Observation for Intrusion Detection in EV Charging Systems: A Controlled Evaluation Across ISO 15118 and OCPP."
 > AID 2026 Workshop, PRDC 2026. <!-- TODO: pages, DOI -->
 
-Data: Zenodo <!-- TODO: DOI after upload -->
+Data: Zenodo, [doi:10.5281/zenodo.24492526](https://doi.org/10.5281/zenodo.24492526)
 
 ## Overview
 
@@ -168,4 +168,17 @@ The attack code targets a local SIL setup and a mock CSMS that intentionally ski
 
 ## Citation
 
-<!-- TODO: BibTeX after publication -->
+Paper: <!-- TODO: BibTeX after publication -->
+
+Dataset:
+
+```bibtex
+@misc{kim2026prdcdata,
+  author    = {Kim, Seohyun and Park, Jungwoo and Ahn, Sejun and Lee, Hyunjun and Jeon, Sanghoon},
+  title     = {Dataset for: Cross-Protocol Observation for Intrusion Detection in EV Charging Systems: A Controlled Evaluation Across ISO 15118 and OCPP},
+  year      = {2026},
+  publisher = {Zenodo},
+  doi       = {10.5281/zenodo.24492526},
+  url       = {https://doi.org/10.5281/zenodo.24492526}
+}
+```
