@@ -1,0 +1,285 @@
+diff --git a/everest-core/config/config-sil-dc-ocpp201.yaml b/everest-core/config/config-sil-dc-ocpp201.yaml
+index 19d46f5..7c0154c 100644
+--- a/everest-core/config/config-sil-dc-ocpp201.yaml
++++ b/everest-core/config/config-sil-dc-ocpp201.yaml
+@@ -2,7 +2,7 @@ active_modules:
+   iso15118_charger:
+     module: EvseV2G
+     config_module:
+-      device: auto
++      device: ev0
+       tls_security: allow
+     connections:
+       security:
+@@ -12,7 +12,7 @@ active_modules:
+   iso15118_car:
+     module: PyEvJosev
+     config_module:
+-      device: auto
++      device: ev0
+       supported_DIN70121: false
+       supported_ISO15118_2: true
+ 
+@@ -88,7 +88,7 @@ active_modules:
+       connector_id: 1
+       auto_enable: true
+       auto_exec: true
+-      auto_exec_commands: sleep 1;iso_wait_slac_matched;iso_start_v2g_session DC 86400 0;iso_wait_pwr_ready;iso_wait_for_stop 60;iso_wait_v2g_session_stopped;unplug
++      auto_exec_commands: sleep 1;iso_wait_slac_matched;iso_start_v2g_session DC 86400 0;iso_wait_pwr_ready;iso_wait_for_stop 180;iso_wait_v2g_session_stopped;unplug
+       dc_target_current: 20
+       dc_target_voltage: 400
+     connections:
+diff --git a/everest-core/modules/EVSE/OCPP201/OCPP201.cpp b/everest-core/modules/EVSE/OCPP201/OCPP201.cpp
+index 070df42..9777571 100644
+--- a/everest-core/modules/EVSE/OCPP201/OCPP201.cpp
++++ b/everest-core/modules/EVSE/OCPP201/OCPP201.cpp
+@@ -50,6 +50,138 @@ std::string ocpp_protocol_version_to_string(const ocpp::OcppProtocolVersion ocpp
+     }
+     return "Unknown";
+ }
++
++// EVIDS Attack/A4MV (relocated from DCSupplySimulator - see
++// power_supply_DCImpl.cpp and A4MV_progress_log.md step-1 finding A-1). The
++// meter itself (power_supply_DCImpl's power_meter_external(), and therefore
++// ISO15118's EVSEPresentCurrent/Voltage and MeterInfo.MeterReading, and any
++// other subscriber of the powermeter_car_side/billing var such as
++// EvseManager's own energy trunk) is now always genuine. This function is
++// the ONLY place the under-report is applied: right at the boundary where an
++// EVerest-internal Powermeter reading is about to be turned into an OCPP
++// report (MeterValues sampledValue / TransactionEvent meterValue), which
++// matches the attack's threat model ("the meter is real, only the copy
++// handed to the CSMS is forged"). Scope: Current.Import, Power.Active.Import
++// AND Energy.Active.Import.Register (energy_Wh_export scaled too, for
++// symmetry, though this SIL never exports). Voltage and SoC are left
++// untouched (SoC is A4-SV's variable, never A4-MV's). The SAME scale is
++// applied to current/power/energy on every call - a4mv_ocpp_report_scale()
++// caches its result in a function-local static, so it is read from
++// A4MV_SCALE exactly once per process (= once per session, since each
++// session is its own manager process) and never changes mid-session. That
++// single invariant is what makes k*integral(P dt) = integral(k*P dt) =
++// k*Energy hold automatically: scaling Energy by the SAME constant k as
++// Power, at every sample, is mathematically equivalent to scaling the true
++// power trace by k and then integrating - there is no separate "scale the
++// accumulator" step to keep in sync, and no discontinuity risk from a
++// mid-session scale change (k never changes mid-session by construction).
++double a4mv_ocpp_report_scale() {
++    static const double s = [] {
++        const char* env = std::getenv("A4MV_SCALE");
++        if (!env) {
++            return 1.0;
++        }
++        try {
++            double v = std::stod(std::string(env));
++            if (v <= 0.0 || v > 1.0) {
++                return 1.0;
++            }
++            return v;
++        } catch (...) {
++            return 1.0;
++        }
++    }();
++    return s;
++}
++
++types::powermeter::Powermeter a4mv_scale_powermeter_for_report(types::powermeter::Powermeter power_meter) {
++    const double scale = a4mv_ocpp_report_scale();
++    if (scale == 1.0) {
++        return power_meter;
++    }
++    if (power_meter.current_A.has_value()) {
++        auto& c = power_meter.current_A.value();
++        if (c.DC.has_value())
++            c.DC = static_cast<float>(c.DC.value() * scale);
++        if (c.L1.has_value())
++            c.L1 = static_cast<float>(c.L1.value() * scale);
++        if (c.L2.has_value())
++            c.L2 = static_cast<float>(c.L2.value() * scale);
++        if (c.L3.has_value())
++            c.L3 = static_cast<float>(c.L3.value() * scale);
++    }
++    if (power_meter.power_W.has_value()) {
++        auto& p = power_meter.power_W.value();
++        p.total = static_cast<float>(p.total * scale);
++        if (p.L1.has_value())
++            p.L1 = static_cast<float>(p.L1.value() * scale);
++        if (p.L2.has_value())
++            p.L2 = static_cast<float>(p.L2.value() * scale);
++        if (p.L3.has_value())
++            p.L3 = static_cast<float>(p.L3.value() * scale);
++    }
++    {
++        // energy_Wh_import is a required (non-optional) field.
++        auto& e = power_meter.energy_Wh_import;
++        e.total = static_cast<float>(e.total * scale);
++        if (e.L1.has_value())
++            e.L1 = static_cast<float>(e.L1.value() * scale);
++        if (e.L2.has_value())
++            e.L2 = static_cast<float>(e.L2.value() * scale);
++        if (e.L3.has_value())
++            e.L3 = static_cast<float>(e.L3.value() * scale);
++    }
++    if (power_meter.energy_Wh_export.has_value()) {
++        auto& e = power_meter.energy_Wh_export.value();
++        e.total = static_cast<float>(e.total * scale);
++        if (e.L1.has_value())
++            e.L1 = static_cast<float>(e.L1.value() * scale);
++        if (e.L2.has_value())
++            e.L2 = static_cast<float>(e.L2.value() * scale);
++        if (e.L3.has_value())
++            e.L3 = static_cast<float>(e.L3.value() * scale);
++    }
++    return power_meter;
++}
++
++// EVIDS Attack/A4SV (OCPP SoC report offset). Independent attack from A4MV -
++// a session is normal, A4MV, or A4SV, never more than one (enforced by which
++// env var the collector exports, not by anything in this code). Same
++// principle as A4MV: the true SoC (evse_soc_map, populated from ev_info.soc
++// <- EvseManager.cpp's r_hlc[0]->subscribe_dc_ev_status <- ISO15118
++// DC_EVStatus.EVRESSSOC, see A4MV_progress_log.md step "A4-SV 관문" A-1) is
++// never touched - the offset is applied only at the single point where SoC
++// is copied into an outgoing OCPP sampledValue, below. SoC has exactly ONE
++// such point in this module: inside evse->subscribe_powermeter(...) where
++// sampled_soc_value.value is set from evse_soc_map. It structurally cannot
++// appear in a TransactionEvent(Started)/(Ended) meterValue at all, since
++// those are built from types::powermeter::Powermeter (get_meter_value()),
++// and that type has no soc field whatsoever - so there is nothing to inject
++// there. Clamped to [0,100] purely as a safety net; by design (initial SoC
++// >= 20%, |offset| <= 12pp) the clamp should never actually bind.
++double a4sv_soc_offset() {
++    static const double s = [] {
++        const char* env = std::getenv("A4SV_SOC_OFFSET");
++        if (!env) {
++            return 0.0;
++        }
++        try {
++            return std::stod(std::string(env));
++        } catch (...) {
++            return 0.0;
++        }
++    }();
++    return s;
++}
++
++double a4sv_apply_soc_offset(double true_soc) {
++    double reported = true_soc + a4sv_soc_offset();
++    if (reported < 0.0)
++        reported = 0.0;
++    if (reported > 100.0)
++        reported = 100.0;
++    return reported;
++}
+ } // namespace
+ 
+ namespace module {
+@@ -1234,8 +1366,13 @@ void OCPP201::init_evse_subscriptions() {
+         });
+ 
+         evse->subscribe_powermeter([this, evse_id](const types::powermeter::Powermeter& power_meter) {
++            // EVIDS Attack/A4MV: injection point (a) - periodic MeterValues /
++            // TransactionEvent(Updated) sampled values. See
++            // a4mv_scale_powermeter_for_report() above.
++            const auto a4mv_reported_power_meter = a4mv_scale_powermeter_for_report(power_meter);
+             ocpp::v2::MeterValue meter_value = conversions::to_ocpp_meter_value(
+-                power_meter, ocpp::v2::ReadingContextEnum::Sample_Periodic, power_meter.signed_meter_value);
++                a4mv_reported_power_meter, ocpp::v2::ReadingContextEnum::Sample_Periodic,
++                power_meter.signed_meter_value);
+             if (!this->started) {
+                 std::scoped_lock lock(this->session_event_mutex);
+                 this->event_queue[evse_id].push(meter_value);
+@@ -1246,7 +1383,11 @@ void OCPP201::init_evse_subscriptions() {
+                 auto sampled_soc_value = conversions::to_ocpp_sampled_value(
+                     ocpp::v2::ReadingContextEnum::Sample_Periodic, ocpp::v2::MeasurandEnum::SoC, "Percent",
+                     std::nullopt, ocpp::v2::LocationEnum::EV);
+-                sampled_soc_value.value = evse_soc_map_handle->at(evse_id).value();
++                // EVIDS Attack/A4SV: injection point - see a4sv_apply_soc_offset()
++                // above. evse_soc_map itself (the true value) is untouched;
++                // only this local copy bound for the outgoing sampledValue is
++                // offset.
++                sampled_soc_value.value = a4sv_apply_soc_offset(evse_soc_map_handle->at(evse_id).value());
+                 meter_value.sampledValue.push_back(sampled_soc_value);
+             }
+             this->charge_point->on_meter_value(evse_id, meter_value);
+@@ -1459,18 +1600,26 @@ void OCPP201::process_tx_event_effect(const int32_t evse_id, const TxEventEffect
+ 
+     if (tx_event_effect == TxEventEffect::START_TRANSACTION) {
+         transaction_data->started = true;
++        // EVIDS Attack/A4MV: injection point (b1) - TransactionEvent(Started)
++        // meterValue. This is a SEPARATE source from (a) above (EvseManager's
++        // own session_event.transaction_started.meter_value snapshot, not
++        // the periodic powermeter subscription) - must be scaled
++        // independently or it would leak the true value via this message
++        // while (a)/(b2) report the scaled one.
+         transaction_data->meter_value = conversions::to_ocpp_meter_value(
+-            get_meter_value(session_event), ocpp::v2::ReadingContextEnum::Transaction_Begin,
+-            get_signed_meter_value(session_event));
++            a4mv_scale_powermeter_for_report(get_meter_value(session_event)),
++            ocpp::v2::ReadingContextEnum::Transaction_Begin, get_signed_meter_value(session_event));
+         this->charge_point->on_transaction_started(
+             evse_id, transaction_data->connector_id, transaction_data->session_id, transaction_data->timestamp,
+             transaction_data->trigger_reason, transaction_data->meter_value, transaction_data->id_token,
+             transaction_data->group_id_token, transaction_data->reservation_id, transaction_data->remote_start_id,
+             transaction_data->charging_state);
+     } else if (tx_event_effect == TxEventEffect::STOP_TRANSACTION) {
+-        transaction_data->meter_value = conversions::to_ocpp_meter_value(get_meter_value(session_event),
+-                                                                         ocpp::v2::ReadingContextEnum::Transaction_End,
+-                                                                         get_signed_meter_value(session_event));
++        // EVIDS Attack/A4MV: injection point (b2) - TransactionEvent(Ended)
++        // meterValue, same reasoning as (b1) above.
++        transaction_data->meter_value = conversions::to_ocpp_meter_value(
++            a4mv_scale_powermeter_for_report(get_meter_value(session_event)),
++            ocpp::v2::ReadingContextEnum::Transaction_End, get_signed_meter_value(session_event));
+         std::optional<ocpp::v2::SignedMeterValue> start_signed_meter_value;
+         if (session_event.transaction_finished.has_value() &&
+             session_event.transaction_finished.value().start_signed_meter_value.has_value()) {
+diff --git a/everest-core/modules/Simulation/DCSupplySimulator/main/power_supply_DCImpl.cpp b/everest-core/modules/Simulation/DCSupplySimulator/main/power_supply_DCImpl.cpp
+index a2c48be..ed59590 100644
+--- a/everest-core/modules/Simulation/DCSupplySimulator/main/power_supply_DCImpl.cpp
++++ b/everest-core/modules/Simulation/DCSupplySimulator/main/power_supply_DCImpl.cpp
+@@ -10,6 +10,21 @@
+ namespace module {
+ namespace main {
+ 
++// EVIDS Attack/A4MV: the under-report injection previously lived HERE (a
++// static a4mv_scale() reading A4MV_SCALE, applied inside power_meter_external()
++// below) but was found to leak into the ISO15118 channel: EvseManager's
++// r_powermeter_billing()[0]->subscribe_powermeter(...) forwards this exact
++// Powermeter object to EvseV2G via call_update_meter_info(), which embeds it
++// as MeterInfo.MeterReading in ISO CurrentDemandRes - the SAME response that
++// also carries the genuine EVSEPresentCurrent. A single-message ISO-only
++// comparison of the two fields caught the attack with no OCPP correlation
++// needed at all (see A4MV_progress_log.md, step-1 finding A-1). This
++// function is now a plain, unmodified simulator again - the injection moved
++// to the OCPP201 module's own MeterValue-construction layer (see OCPP201.cpp,
++// branch A4MV_ocpp_report_scale), the actual boundary the attack's threat
++// model requires ("the meter itself is genuine; only the report copied out
++// to the CSMS is forged").
++
+ void power_supply_DCImpl::init() {
+     connector_voltage = 0.0;
+     connector_current = 0.0;
+diff --git a/everest-core/modules/Simulation/YetiSimulator/util/state.hpp b/everest-core/modules/Simulation/YetiSimulator/util/state.hpp
+index 7b615ec..28482b4 100644
+--- a/everest-core/modules/Simulation/YetiSimulator/util/state.hpp
++++ b/everest-core/modules/Simulation/YetiSimulator/util/state.hpp
+@@ -83,7 +83,19 @@ struct SimulationData {
+ 
+ struct SimdataSetting {
+     double cp_voltage = 12.0;
+-    double pp_resistor = 220.1;
++    // EVIDS Attack/A4MV: default 220.1 Ohm simulates a 32A-rated cable
++    // (IEC 61851 PP-resistor ampacity coding: 936-2460=13A, 308-936=20A,
++    // 140-308=32A, 80-140=63A/3ph - see YetiSimulator.cpp read_pp_ampacity())
++    // - this silently capped EVERY session's actual deliverable DC current to
++    // 32A*3ph*230V/400V=55.2A regardless of dc_target_current, discovered
++    // empirically (multiple sessions with different requested currents all
++    // showed the identical clamped evse_present_current=55.200...). No
++    // config_module field or runtime cmd exposes this (grepped the whole
++    // module - only ever read, this hardcoded default is the sole source),
++    // so raised here to 100.0 Ohm - the highest built-in ampacity tier
++    // (63A/3ph = 43470W = ~108.7A DC-equivalent @ 400V), the most headroom
++    // this simulator's PP-resistor scheme can represent.
++    double pp_resistor = 100.0;
+     double impedance = 500.0;
+     double rcd_current = 0.1;
+     bool diode_fail = false;

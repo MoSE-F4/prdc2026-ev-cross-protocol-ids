@@ -1,0 +1,11 @@
+# Python 3.12.3 (analysis env: ~/evids/baseline_venv)
+numpy==2.5.2
+pandas==3.0.5
+scikit-learn==1.9.0
+scipy==1.18.0
+xgboost==3.4.1
+# matplotlib: plot scripts only (3.6.3 fails with numpy 2.x)
+matplotlib==3.11.2
+# env/csms_ocpp201.py (runs inside EVerest Docker container; versions not yet checked)
+ocpp
+websockets
