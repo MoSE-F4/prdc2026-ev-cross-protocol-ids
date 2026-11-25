@@ -218,10 +218,10 @@ def main():
                  ("%.1f%%" % (reduction * 100)) if reduction != float("-inf") else "undefined (rule FPR=0)",
                  "ACHIEVED" if achieved else "NOT ACHIEVED"))
 
-    # ---- persist: ADD ONLY 'goal1_fpr_baseline', nothing else touched ----
+    # ---- persist: ADD ONLY 'fpr_baseline', nothing else touched ----
     with open(RESULTS_JSON) as f:
         full_json = json.load(f)
-    full_json["goal1_fpr_baseline"] = {
+    full_json["fpr_baseline"] = {
         "n_normal": n_normal, "n_attack": n_attack,
         "threshold_provenance": {
             "rt05_documented_threshold_transferable": False,
@@ -244,7 +244,7 @@ def main():
     }
     with open(RESULTS_JSON, "w") as f:
         json.dump(full_json, f, indent=2)
-    print("\n[saved] 'goal1_fpr_baseline' key added to", RESULTS_JSON, "(all other keys unchanged)")
+    print("\n[saved] 'fpr_baseline' key added to", RESULTS_JSON, "(all other keys unchanged)")
 
 
 if __name__ == "__main__":

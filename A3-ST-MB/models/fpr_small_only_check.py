@@ -15,16 +15,16 @@ than a name list low_d_reablation never wrote to disk.
 
 Reused, not reimplemented (this is the whole point of this script - only the
 feature set fed to RF/SVM changes, not the measurement methodology):
-  - confusion(), rates(), cv_model()   from goal1_fpr_baseline.py, VERBATIM
-  - rf_builder(), svm_builder()        transitively via goal1_fpr_baseline.py
+  - confusion(), rates(), cv_model()   from fpr_baseline.py, VERBATIM
+  - rf_builder(), svm_builder()        transitively via fpr_baseline.py
     (itself imported from train_baseline.py there)
   - load_xy()                          from ablation_confound.py
 Only RF_small(22) and SVM_small(22) are retrained here; rule_RT05_only,
 rule_RT07_only, rule_RT05_OR_RT07, RandomForest_full69, SVM_RBF_full69 are
-pulled verbatim from the existing goal1_fpr_baseline result - not recomputed.
+pulled verbatim from the existing fpr_baseline result - not recomputed.
 
 feature_extract.py / train_baseline.py / ablation_confound.py /
-batch_sensitivity_scan.py / low_d_reablation.py / goal1_fpr_baseline.py are
+batch_sensitivity_scan.py / low_d_reablation.py / fpr_baseline.py are
 not modified.
 """
 import json
@@ -34,7 +34,7 @@ import sys
 import numpy as np
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from goal1_fpr_baseline import (  # noqa: E402  (reused verbatim - the point of this script)
+from fpr_baseline import (  # noqa: E402  (reused verbatim - the point of this script)
     confusion, rates, cv_model, rf_builder, svm_builder, SEEDS, K,
     GOAL1_REDUCTION_TARGET,
 )
@@ -46,7 +46,7 @@ def main():
         full_json = json.load(f)
     low_d = full_json["low_d_reablation"]
     scan = full_json["batch_sensitivity_full_scan"]
-    goal1 = full_json["goal1_fpr_baseline"]
+    goal1 = full_json["fpr_baseline"]
 
     expected_n = low_d["subset_sizes"]["small_only"]
     small_only = [r["feature"] for r in scan["all_features"] if r["bin"] == "small"]
@@ -76,7 +76,7 @@ def main():
     if inds[0].size:
         X_small[inds] = np.take(col_med, inds[1])
 
-    # ---- retrain ONLY RF_small / SVM_small, via goal1_fpr_baseline.cv_model() ----
+    # ---- retrain ONLY RF_small / SVM_small, via fpr_baseline.cv_model() ----
     rf_small_conf = cv_model(rf_builder, X_small, y, seeds=SEEDS, k=K)
     svm_small_conf = cv_model(svm_builder, X_small, y, seeds=SEEDS, k=K)
 
@@ -96,7 +96,7 @@ def main():
             r = rates(tp, fp, tn, fn)
             results[name] = {"tp": tp, "fp": fp, "tn": tn, "fn": fn, **r}
 
-    print("\n[7-method comparison] (rule/full RF/full SVM reused verbatim from goal1_fpr_baseline;"
+    print("\n[7-method comparison] (rule/full RF/full SVM reused verbatim from fpr_baseline;"
           " only *_small22 retrained here)")
     hdr = "%-22s %-4s %-4s %-4s %-4s %-10s %-10s %-10s" % (
         "method", "TP", "FP", "TN", "FN", "FPR", "Recall", "F1")
@@ -113,7 +113,7 @@ def main():
     rule_best_fpr = rule_fprs[rule_baseline_name]
     print("\n[Goal #1 re-verdict, small_only(22)] reduction = (rule_FPR - model_FPR) / rule_FPR >= %.0f%%"
           % (GOAL1_REDUCTION_TARGET * 100))
-    print("  rule baseline used (same as original goal1_fpr_baseline): %s (FPR=%.4f)"
+    print("  rule baseline used (same as original fpr_baseline): %s (FPR=%.4f)"
           % (rule_baseline_name, rule_best_fpr))
     small_verdict = {}
     for model_name, small_name in (("RandomForest", "RandomForest_small22"),
@@ -157,8 +157,8 @@ def main():
                       "on the 20 batch-confounded features at all).")
     print("\n[conclusion] %s" % conclusion)
 
-    # ---- persist: ADD ONLY 'goal1_fpr_small_only_check', nothing else touched ----
-    full_json["goal1_fpr_small_only_check"] = {
+    # ---- persist: ADD ONLY 'fpr_small_only_check', nothing else touched ----
+    full_json["fpr_small_only_check"] = {
         "small_only_provenance": {
             "source": "reconstructed from batch_sensitivity_full_scan.all_features "
                       "(bin=='small'); low_d_reablation only stored the count, not names",
@@ -181,7 +181,7 @@ def main():
     }
     with open(RESULTS_JSON, "w") as f:
         json.dump(full_json, f, indent=2)
-    print("\n[saved] 'goal1_fpr_small_only_check' key added to", RESULTS_JSON,
+    print("\n[saved] 'fpr_small_only_check' key added to", RESULTS_JSON,
           "(all other keys unchanged)")
 
 
